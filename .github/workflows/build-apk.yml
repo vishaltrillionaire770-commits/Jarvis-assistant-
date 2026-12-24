@@ -34,13 +34,22 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # GitHub's ubuntu-latest runners already come with a full Android
+      # SDK (multiple platforms/build-tools, licenses pre-accepted) at
+      # $ANDROID_HOME -- that's exactly why this workflow targets GitHub
+      # Actions instead of trying to install one from scratch. The
+      # android-actions/setup-android step used to live here, but it tries
+      # to download/replace the SDK and gets stuck on an interactive
+      # license prompt on current runner images. Pointing Gradle straight
+      # at the preinstalled SDK is simpler and avoids that entirely.
+      - name: Point Gradle at the pre-installed Android SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Generate Gradle wrapper
+        run: gradle wrapper --gradle-version 8.14.3
 
       - name: Grant execute permission for gradlew
-        run: |
-          if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.14.3; fi
-          chmod +x gradlew
+        run: chmod +x gradlew
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon
