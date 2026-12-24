@@ -1,0 +1,39 @@
+# --- Core (needed for every mode) ---
+python-dotenv==1.0.1
+psutil==6.1.0
+
+# --- API server + web UI ---
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+websockets==14.1
+httpx==0.28.1          # needed to run the API test suite (TestClient)
+
+# --- LLM brain (Gemini function-calling) ---
+google-generativeai==0.8.3
+
+# --- Documents ---
+reportlab==4.2.5
+python-docx==1.1.2
+openpyxl==3.1.5
+
+# --- Web research ---
+requests==2.32.3
+beautifulsoup4==4.12.3
+
+# --- Computer control (desktop automation) ---
+pyautogui==0.9.54
+pygetwindow==0.0.9     # Windows/X11 window management
+pyperclip==1.9.0       # clipboard
+
+# --- Voice ---
+SpeechRecognition==3.11.0
+pyttsx3==2.98
+PyAudio==0.2.14        # mic input for SpeechRecognition
+# Windows: if `pip install pyaudio` fails, install the prebuilt wheel:
+#   pip install pipwin && pipwin install pyaudio
+# macOS: brew install portaudio   then   pip install pyaudio
+# Linux: sudo apt-get install python3-pyaudio portaudio19-dev
+
+# --- Tests ---
+pytest==8.3.4
