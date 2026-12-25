@@ -52,6 +52,15 @@
             android:backgroundTint="@color/accent"
             android:textColor="@color/bg" />
 
+        <Button
+            android:id="@+id/accessibilityButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/btn_enable_control"
+            android:backgroundTint="@color/panel"
+            android:textColor="@color/accent" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

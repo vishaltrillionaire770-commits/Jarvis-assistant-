@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var setupLayout: LinearLayout
     private lateinit var apiKeyInput: EditText
     private lateinit var connectButton: Button
+    private lateinit var accessibilityButton: Button
     private lateinit var webView: WebView
 
     companion object {
@@ -59,6 +60,7 @@ class MainActivity : AppCompatActivity() {
         setupLayout = findViewById(R.id.setupLayout)
         apiKeyInput = findViewById(R.id.apiKeyInput)
         connectButton = findViewById(R.id.connectButton)
+        accessibilityButton = findViewById(R.id.accessibilityButton)
         webView = findViewById(R.id.webView)
 
         val assetLoader = WebViewAssetLoader.Builder()
@@ -76,6 +78,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         connectButton.setOnClickListener { onConnectClicked() }
+        accessibilityButton.setOnClickListener {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
 
         val savedKey = prefs.getString(KEY_API_KEY, null)
         if (savedKey.isNullOrBlank()) {
@@ -204,6 +212,74 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             val vibrator = getSystemService(VIBRATOR_SERVICE) as? android.os.Vibrator ?: return
             vibrator.vibrate(android.os.VibrationEffect.createOneShot(ms.toLong().coerceIn(10, 2000), android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+
+        // ---- Screen control, via JarvisAccessibilityService. Every one of
+        // these is a no-op (with a clear explanatory message, not a crash)
+        // until the user turns the Accessibility service on. ----
+
+        @JavascriptInterface
+        fun isAccessibilityEnabled(): Boolean = JarvisAccessibilityService.instance != null
+
+        @JavascriptInterface
+        fun openAccessibilitySettings() {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+
+        @JavascriptInterface
+        fun getScreenContent(): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on. Call Native.openAccessibilitySettings() and ask the user to enable JARVIS there.")
+            return result(true, svc.dumpScreen())
+        }
+
+        @JavascriptInterface
+        fun tapText(target: String): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on.")
+            val ok = svc.tapText(target)
+            return result(ok, if (ok) "Tapped \"$target\"." else "Couldn't find anything matching \"$target\" on the current screen.")
+        }
+
+        @JavascriptInterface
+        fun tapAt(x: Int, y: Int): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on.")
+            val ok = svc.tapAt(x, y)
+            return result(ok, if (ok) "Tapped at ($x, $y)." else "That tap gesture failed.")
+        }
+
+        @JavascriptInterface
+        fun swipeScreen(direction: String): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on.")
+            val ok = svc.swipe(direction)
+            return result(ok, if (ok) "Swiped $direction." else "Swipe failed (expected up/down/left/right).")
+        }
+
+        @JavascriptInterface
+        fun typeText(text: String): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on.")
+            val ok = svc.typeIntoFocused(text)
+            return result(ok, if (ok) "Typed the text into the focused field." else "No text field is focused right now -- tap one first.")
+        }
+
+        @JavascriptInterface
+        fun pressBack(): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on.")
+            return result(svc.back(), "Pressed back.")
+        }
+
+        @JavascriptInterface
+        fun pressHome(): String {
+            val svc = JarvisAccessibilityService.instance
+                ?: return result(false, "Accessibility control isn't turned on.")
+            return result(svc.home(), "Pressed home.")
         }
 
         private fun result(ok: Boolean, message: String): String =
