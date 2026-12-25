@@ -1,60 +1,53 @@
 package com.jarvis.assistant
 
-import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Bundle
+import android.os.StatFs
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 
 /**
- * A thin, real Android wrapper around the JARVIS web UI (the FastAPI
- * server's /, served from jarvis/web/). It is deliberately simple:
+ * JARVIS, fully standalone: no backend/server, no LAN address to type in.
+ * The entire app is: this activity + a local HTML/JS/CSS chat UI bundled
+ * in assets/, which talks directly to the Gemini API over HTTPS using a
+ * key you paste in once. A thin Kotlin<->JS bridge (`Native`, below) gives
+ * the chat page a few REAL on-device capabilities Gemini can trigger --
+ * launching an installed app, opening a URL, reading battery/storage,
+ * vibrating -- without needing any server at all.
  *
- *  - First launch: ask for the JARVIS server's address (your computer's
- *    LAN IP + port, e.g. http://192.168.1.23:8777) and save it.
- *  - After that: load it in a full-screen WebView with JS/DOM storage
- *    enabled (the UI uses localStorage + fetch + WebSocket), pull-to-
- *    refresh, a top progress bar, and the hardware back button navigating
- *    WebView history before exiting the app.
- *  - Grants the mic permission the page asks for via getUserMedia, for
- *    forward-compatibility -- note that Android's system WebView does
- *    NOT implement the SpeechRecognition API the web UI's mic button
- *    actually uses (window.webkitSpeechRecognition is undefined inside
- *    WebView, even though it works in the Chrome app). That's a platform
- *    limitation, not a bug in this wrapper or the web UI: say so plainly
- *    in the UI (see error handling below) rather than silently failing.
+ * assets/ is served through WebViewAssetLoader at a real
+ * https://appassets.androidplatform.net/ origin (not file://), so the
+ * page's own fetch() calls to Gemini behave exactly like they would on a
+ * normal website, and localStorage persists chat history normally.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: android.content.SharedPreferences
     private lateinit var setupLayout: LinearLayout
-    private lateinit var serverUrlInput: EditText
+    private lateinit var apiKeyInput: EditText
     private lateinit var connectButton: Button
-    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webView: WebView
-    private lateinit var progressBar: ProgressBar
 
     companion object {
         private const val PREFS_NAME = "jarvis_prefs"
-        private const val KEY_SERVER_URL = "server_url"
-        private const val MIC_PERMISSION_REQUEST_CODE = 42
+        private const val KEY_API_KEY = "gemini_api_key"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -64,122 +57,55 @@ class MainActivity : AppCompatActivity() {
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         setupLayout = findViewById(R.id.setupLayout)
-        serverUrlInput = findViewById(R.id.serverUrlInput)
+        apiKeyInput = findViewById(R.id.apiKeyInput)
         connectButton = findViewById(R.id.connectButton)
-        swipeRefresh = findViewById(R.id.swipeRefresh)
         webView = findViewById(R.id.webView)
-        progressBar = findViewById(R.id.progressBar)
 
-        configureWebView()
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.addJavascriptInterface(NativeBridge(), "Native")
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+        }
 
         connectButton.setOnClickListener { onConnectClicked() }
 
-        val savedUrl = prefs.getString(KEY_SERVER_URL, null)
-        if (savedUrl.isNullOrBlank()) {
+        val savedKey = prefs.getString(KEY_API_KEY, null)
+        if (savedKey.isNullOrBlank()) {
             showSetupScreen()
         } else {
-            showWebViewScreen(savedUrl)
+            showChatScreen()
         }
-    }
-
-    private fun configureWebView() {
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true // the web UI uses localStorage for api base/key
-            mediaPlaybackRequiresUserGesture = false
-            cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-        }
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView, url: String) {
-                swipeRefresh.isRefreshing = false
-                progressBar.visibility = View.GONE
-            }
-
-            override fun onReceivedError(
-                view: WebView,
-                request: WebResourceRequest,
-                error: WebResourceError
-            ) {
-                super.onReceivedError(view, request, error)
-                if (request.isForMainFrame) {
-                    swipeRefresh.isRefreshing = false
-                    progressBar.visibility = View.GONE
-                    val base = prefs.getString(KEY_SERVER_URL, "") ?: ""
-                    Toast.makeText(
-                        this@MainActivity,
-                        getString(R.string.error_cannot_reach, base),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                progressBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
-                progressBar.progress = newProgress
-            }
-
-            // The page may ask for mic access (getUserMedia). We forward
-            // that to Android's runtime permission system and grant the
-            // resources once allowed. See the class doc for why this
-            // alone doesn't make the mic BUTTON in the UI work on WebView.
-            override fun onPermissionRequest(request: PermissionRequest) {
-                runOnUiThread {
-                    val needsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-                    if (needsAudio && ActivityCompat.checkSelfPermission(
-                            this@MainActivity, Manifest.permission.RECORD_AUDIO
-                        ) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        ActivityCompat.requestPermissions(
-                            this@MainActivity,
-                            arrayOf(Manifest.permission.RECORD_AUDIO),
-                            MIC_PERMISSION_REQUEST_CODE
-                        )
-                    }
-                    request.grant(request.resources)
-                }
-            }
-        }
-
-        swipeRefresh.setOnRefreshListener { webView.reload() }
     }
 
     private fun showSetupScreen() {
         setupLayout.visibility = View.VISIBLE
-        swipeRefresh.visibility = View.GONE
+        webView.visibility = View.GONE
     }
 
-    private fun showWebViewScreen(url: String) {
+    private fun showChatScreen() {
         setupLayout.visibility = View.GONE
-        swipeRefresh.visibility = View.VISIBLE
-        progressBar.visibility = View.VISIBLE
-        webView.loadUrl(normalizeUrl(url))
-    }
-
-    private fun normalizeUrl(raw: String): String {
-        val trimmed = raw.trim()
-        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "http://$trimmed"
+        webView.visibility = View.VISIBLE
+        if (webView.url == null) {
+            webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
         }
     }
 
     private fun onConnectClicked() {
-        val raw = serverUrlInput.text.toString().trim()
-        if (raw.isEmpty()) {
+        val key = apiKeyInput.text.toString().trim()
+        if (key.isEmpty()) {
             Toast.makeText(this, getString(R.string.setup_hint), Toast.LENGTH_SHORT).show()
             return
         }
-        val url = normalizeUrl(raw)
-        if (Uri.parse(url).host.isNullOrBlank()) {
-            Toast.makeText(this, "That doesn't look like a valid address.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        prefs.edit().putString(KEY_SERVER_URL, url).apply()
-        showWebViewScreen(url)
+        prefs.edit().putString(KEY_API_KEY, key).apply()
+        showChatScreen()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -189,13 +115,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
-            R.id.action_reload -> {
-                webView.reload()
+            R.id.action_clear_chat -> {
+                webView.evaluateJavascript("window.jarvisClearChat && window.jarvisClearChat()", null)
                 true
             }
-            R.id.action_change_server -> {
-                prefs.edit().remove(KEY_SERVER_URL).apply()
-                serverUrlInput.setText(prefs.getString(KEY_SERVER_URL, ""))
+            R.id.action_change_key -> {
+                prefs.edit().remove(KEY_API_KEY).apply()
+                apiKeyInput.setText("")
                 showSetupScreen()
                 true
             }
@@ -204,10 +130,83 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        if (swipeRefresh.visibility == View.VISIBLE && webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            super.onBackPressed()
+        // Nothing to navigate "back" through inside a single-page chat UI.
+        super.onBackPressed()
+    }
+
+    /** JS calls these as `Native.xxx(...)`. Every method is synchronous and
+     * returns a plain string (JSON where structured data is needed) so the
+     * page's JS can stay simple -- no callback/promise bridging required. */
+    inner class NativeBridge {
+
+        @JavascriptInterface
+        fun getApiKey(): String = prefs.getString(KEY_API_KEY, "") ?: ""
+
+        @JavascriptInterface
+        fun openApp(queryName: String): String {
+            val pm = packageManager
+            val apps = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            val query = queryName.trim().lowercase()
+            val match = apps
+                .mapNotNull { info ->
+                    val label = pm.getApplicationLabel(info).toString()
+                    if (pm.getLaunchIntentForPackage(info.packageName) == null) null
+                    else label to info.packageName
+                }
+                .firstOrNull { (label, _) -> label.lowercase().contains(query) || query.contains(label.lowercase()) }
+
+            if (match == null) {
+                return result(false, "No installed app found matching \"$queryName\".")
+            }
+            val (label, packageName) = match
+            val launchIntent = pm.getLaunchIntentForPackage(packageName)
+            return if (launchIntent != null) {
+                startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                result(true, "Opened $label.")
+            } else {
+                result(false, "$label is installed but has no launchable screen.")
+            }
         }
+
+        @JavascriptInterface
+        fun openUrl(url: String): String {
+            return try {
+                val fixed = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                result(true, "Opened $fixed.")
+            } catch (e: Exception) {
+                result(false, "Could not open that link: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
+        fun batteryInfo(): String {
+            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val charging = bm.isCharging
+            val json = JSONObject().put("percent", pct).put("charging", charging)
+            return result(true, json.toString())
+        }
+
+        @JavascriptInterface
+        fun storageInfo(): String {
+            val stat = StatFs(filesDir.path)
+            val totalGb = stat.totalBytes / (1024.0 * 1024.0 * 1024.0)
+            val freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
+            val json = JSONObject()
+                .put("total_gb", String.format("%.1f", totalGb).toDouble())
+                .put("free_gb", String.format("%.1f", freeGb).toDouble())
+            return result(true, json.toString())
+        }
+
+        @JavascriptInterface
+        fun vibrate(ms: Int) {
+            @Suppress("DEPRECATION")
+            val vibrator = getSystemService(VIBRATOR_SERVICE) as? android.os.Vibrator ?: return
+            vibrator.vibrate(android.os.VibrationEffect.createOneShot(ms.toLong().coerceIn(10, 2000), android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+
+        private fun result(ok: Boolean, message: String): String =
+            JSONObject().put("ok", ok).put("message", message).toString()
     }
 }

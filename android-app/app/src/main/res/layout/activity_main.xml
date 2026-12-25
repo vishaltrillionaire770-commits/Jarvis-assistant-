@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg">
 
-    <!-- ===== Setup screen: shown until a server URL is saved ===== -->
+    <!-- ===== Setup screen: shown until a Gemini API key is saved ===== -->
     <LinearLayout
         android:id="@+id/setupLayout"
         android:layout_width="match_parent"
@@ -34,10 +33,10 @@
             android:layout_marginBottom="12dp" />
 
         <EditText
-            android:id="@+id/serverUrlInput"
+            android:id="@+id/apiKeyInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:inputType="textUri"
+            android:inputType="textPassword"
             android:hint="@string/setup_hint"
             android:textColorHint="@color/text_dim"
             android:textColor="@color/text"
@@ -62,26 +61,10 @@
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- ===== Main WebView screen ===== -->
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/swipeRefresh"
+    <!-- ===== Main WebView screen (loads app/src/main/assets/index.html) ===== -->
+    <WebView
+        android:id="@+id/webView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:visibility="gone">
-
-        <WebView
-            android:id="@+id/webView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
-
-    <ProgressBar
-        android:id="@+id/progressBar"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="3dp"
-        android:layout_gravity="top"
-        android:max="100"
-        android:progressTint="@color/accent"
         android:visibility="gone" />
 </FrameLayout>

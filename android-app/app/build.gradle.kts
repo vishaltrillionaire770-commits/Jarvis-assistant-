@@ -38,6 +38,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
-    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    // Serves app/src/main/assets/ over a real https:// origin to the
+    // WebView instead of file://, so fetch() to the Gemini API behaves
+    // exactly like it would on a normal website (no file:// CORS quirks).
+    implementation("androidx.webkit:webkit:1.12.1")
 }
