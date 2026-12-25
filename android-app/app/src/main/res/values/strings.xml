@@ -7,5 +7,6 @@
     <string name="btn_enable_control">Enable phone control (Accessibility)</string>
     <string name="menu_change_key">Change API key</string>
     <string name="menu_clear_chat">Clear chat</string>
+    <string name="menu_toggle_voice">Turn JARVIS voice on/off</string>
     <string name="accessibility_service_description">Lets JARVIS read what\'s on your screen and tap, type or scroll on your behalf, only when you ask it to in the chat. You can turn this off here at any time.</string>
 </resources>

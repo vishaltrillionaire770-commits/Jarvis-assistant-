@@ -1,12 +1,20 @@
 package com.jarvis.assistant
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.StatFs
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -20,22 +28,23 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * JARVIS, fully standalone: no backend/server, no LAN address to type in.
  * The entire app is: this activity + a local HTML/JS/CSS chat UI bundled
  * in assets/, which talks directly to the Gemini API over HTTPS using a
  * key you paste in once. A thin Kotlin<->JS bridge (`Native`, below) gives
- * the chat page a few REAL on-device capabilities Gemini can trigger --
- * launching an installed app, opening a URL, reading battery/storage,
- * vibrating -- without needing any server at all.
- *
- * assets/ is served through WebViewAssetLoader at a real
- * https://appassets.androidplatform.net/ origin (not file://), so the
- * page's own fetch() calls to Gemini behave exactly like they would on a
- * normal website, and localStorage persists chat history normally.
+ * the chat page real on-device capabilities: launching/uninstalling apps,
+ * opening URLs, battery/storage/RAM/network status, screen reading and
+ * tapping/typing/scrolling (via JarvisAccessibilityService), its own
+ * speaking voice (TextToSpeech) and listening ear (SpeechRecognizer) --
+ * no server required for any of it.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -46,9 +55,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accessibilityButton: Button
     private lateinit var webView: WebView
 
+    private var tts: TextToSpeech? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+
     companion object {
         private const val PREFS_NAME = "jarvis_prefs"
         private const val KEY_API_KEY = "gemini_api_key"
+        private const val MIC_PERMISSION_REQUEST_CODE = 42
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -62,6 +75,12 @@ class MainActivity : AppCompatActivity() {
         connectButton = findViewById(R.id.connectButton)
         accessibilityButton = findViewById(R.id.accessibilityButton)
         webView = findViewById(R.id.webView)
+
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.US
+            }
+        }
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -91,6 +110,13 @@ class MainActivity : AppCompatActivity() {
         } else {
             showChatScreen()
         }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        speechRecognizer?.destroy()
+        super.onDestroy()
     }
 
     private fun showSetupScreen() {
@@ -133,6 +159,17 @@ class MainActivity : AppCompatActivity() {
                 showSetupScreen()
                 true
             }
+            R.id.action_toggle_voice -> {
+                webView.evaluateJavascript("window.jarvisToggleSpeak && window.jarvisToggleSpeak()") { result ->
+                    val nowOn = result == "true"
+                    Toast.makeText(
+                        this,
+                        if (nowOn) "JARVIS voice: on" else "JARVIS voice: off",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                true
+            }
             else -> super.onOptionsItemSelected(item)
         }
     }
@@ -142,38 +179,78 @@ class MainActivity : AppCompatActivity() {
         super.onBackPressed()
     }
 
-    /** JS calls these as `Native.xxx(...)`. Every method is synchronous and
-     * returns a plain string (JSON where structured data is needed) so the
-     * page's JS can stay simple -- no callback/promise bridging required. */
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MIC_PERMISSION_REQUEST_CODE) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.onVoicePermission && window.onVoicePermission(${granted})",
+                    null
+                )
+            }
+        }
+    }
+
+    /** JS calls these as `Native.xxx(...)`. Synchronous calls return a plain
+     * string (JSON where structured data is needed); voice recognition is
+     * the one async operation, delivered back via a JS callback since it
+     * can't return a result the moment the call is made. */
     inner class NativeBridge {
 
         @JavascriptInterface
         fun getApiKey(): String = prefs.getString(KEY_API_KEY, "") ?: ""
 
+        // ---- Apps ----
+
         @JavascriptInterface
         fun openApp(queryName: String): String {
-            val pm = packageManager
-            val apps = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
-            val query = queryName.trim().lowercase()
-            val match = apps
-                .mapNotNull { info ->
-                    val label = pm.getApplicationLabel(info).toString()
-                    if (pm.getLaunchIntentForPackage(info.packageName) == null) null
-                    else label to info.packageName
-                }
-                .firstOrNull { (label, _) -> label.lowercase().contains(query) || query.contains(label.lowercase()) }
-
-            if (match == null) {
-                return result(false, "No installed app found matching \"$queryName\".")
-            }
+            val match = findApp(queryName) ?: return result(false, "No installed app found matching \"$queryName\".")
             val (label, packageName) = match
-            val launchIntent = pm.getLaunchIntentForPackage(packageName)
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
             return if (launchIntent != null) {
                 startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 result(true, "Opened $label.")
             } else {
                 result(false, "$label is installed but has no launchable screen.")
             }
+        }
+
+        @JavascriptInterface
+        fun uninstallApp(queryName: String): String {
+            val match = findApp(queryName) ?: return result(false, "No installed app found matching \"$queryName\".")
+            val (label, packageName) = match
+            return try {
+                startActivity(
+                    Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                result(true, "Opened the system uninstall confirmation for $label -- the user needs to confirm it.")
+            } catch (e: Exception) {
+                result(false, "Could not start uninstall for $label: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
+        fun listInstalledApps(): String {
+            val pm = packageManager
+            val labels = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+                .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+                .map { pm.getApplicationLabel(it).toString() }
+                .sorted()
+                .take(300)
+            return result(true, JSONArray(labels).toString())
+        }
+
+        private fun findApp(queryName: String): Pair<String, String>? {
+            val pm = packageManager
+            val query = queryName.trim().lowercase()
+            return pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+                .mapNotNull { info ->
+                    if (pm.getLaunchIntentForPackage(info.packageName) == null) null
+                    else pm.getApplicationLabel(info).toString() to info.packageName
+                }
+                .firstOrNull { (label, _) -> label.lowercase().contains(query) || query.contains(label.lowercase()) }
         }
 
         @JavascriptInterface
@@ -188,12 +265,34 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openSettingsPanel(panel: String): String {
+            // Android has not allowed silently flipping Wi-Fi/Bluetooth from
+            // a normal app since API 29 -- this opens the real quick-settings
+            // panel for the user to flip it themselves, which is the honest
+            // amount of control a non-system app actually has here.
+            val action = when (panel.trim().lowercase()) {
+                "wifi" -> android.provider.Settings.Panel.ACTION_WIFI
+                "internet" -> android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                "nfc" -> android.provider.Settings.Panel.ACTION_NFC
+                "volume" -> android.provider.Settings.Panel.ACTION_VOLUME
+                else -> return result(false, "Unknown settings panel \"$panel\" (try wifi, internet, nfc, volume).")
+            }
+            return try {
+                startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                result(true, "Opened the $panel quick-settings panel -- the user can flip it there.")
+            } catch (e: Exception) {
+                result(false, "Could not open that settings panel: ${e.message}")
+            }
+        }
+
+        // ---- Device status ----
+
+        @JavascriptInterface
         fun batteryInfo(): String {
             val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
             val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             val charging = bm.isCharging
-            val json = JSONObject().put("percent", pct).put("charging", charging)
-            return result(true, json.toString())
+            return result(true, JSONObject().put("percent", pct).put("charging", charging).toString())
         }
 
         @JavascriptInterface
@@ -208,10 +307,107 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun ramInfo(): String {
+            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            val json = JSONObject()
+                .put("total_gb", String.format("%.1f", info.totalMem / (1024.0 * 1024.0 * 1024.0)).toDouble())
+                .put("available_gb", String.format("%.1f", info.availMem / (1024.0 * 1024.0 * 1024.0)).toDouble())
+                .put("low_memory", info.lowMemory)
+            return result(true, json.toString())
+        }
+
+        @JavascriptInterface
+        fun networkInfo(): String {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val type = when {
+                caps == null -> "none"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            }
+            val json = JSONObject().put("connected", caps != null).put("type", type)
+            return result(true, json.toString())
+        }
+
+        @JavascriptInterface
         fun vibrate(ms: Int) {
             @Suppress("DEPRECATION")
             val vibrator = getSystemService(VIBRATOR_SERVICE) as? android.os.Vibrator ?: return
             vibrator.vibrate(android.os.VibrationEffect.createOneShot(ms.toLong().coerceIn(10, 2000), android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+
+        // ---- Voice: JARVIS speaking (TextToSpeech) and listening (SpeechRecognizer) ----
+
+        @JavascriptInterface
+        fun speak(text: String) {
+            runOnUiThread { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utterance") }
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking() {
+            runOnUiThread { tts?.stop() }
+        }
+
+        /** Starts listening once; the result (or an error) comes back
+         * asynchronously via `window.onVoiceResult(text)` /
+         * `window.onVoiceError(message)` in app.js, since a JS-callable
+         * method can't return something that isn't ready yet. */
+        @JavascriptInterface
+        fun startListening() {
+            runOnUiThread {
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), MIC_PERMISSION_REQUEST_CODE
+                    )
+                    return@runOnUiThread
+                }
+                if (!SpeechRecognizer.isRecognitionAvailable(this@MainActivity)) {
+                    callJs("onVoiceError", "No speech recognizer is available on this device.")
+                    return@runOnUiThread
+                }
+                if (speechRecognizer == null) {
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this@MainActivity)
+                }
+                speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                    override fun onResults(results: Bundle) {
+                        val matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull().orEmpty()
+                        if (text.isNotBlank()) callJs("onVoiceResult", text)
+                        else callJs("onVoiceError", "Didn't catch that -- try again.")
+                    }
+                    override fun onError(error: Int) {
+                        callJs("onVoiceError", "Speech recognition error (code $error).")
+                    }
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                }
+                speechRecognizer?.startListening(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun stopListening() {
+            runOnUiThread { speechRecognizer?.stopListening() }
+        }
+
+        private fun callJs(fn: String, arg: String) {
+            webView.post { webView.evaluateJavascript("window.$fn && window.$fn(${JSONObject.quote(arg)})", null) }
         }
 
         // ---- Screen control, via JarvisAccessibilityService. Every one of

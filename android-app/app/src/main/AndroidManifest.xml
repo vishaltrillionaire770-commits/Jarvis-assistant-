@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Only needed to call the Gemini API directly over HTTPS from the
          phone. There is no server/backend anymore: everything the app
          needs lives in the APK itself (assets/) plus your own API key. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- For real speech input (SpeechRecognizer). JARVIS's own voice out
+         uses TextToSpeech, which needs no extra permission. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <application
         android:allowBackup="true"
@@ -23,6 +29,17 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Lets JARVIS show up as a choice under Settings > Apps >
+                 Default apps > Digital assistant app, so it can replace
+                 Google Assistant as the app that opens on the assistant
+                 gesture/long-press-home, on phones whose launcher offers
+                 that picker for a plain assist activity (most do; a few
+                 OEMs require a full VoiceInteractionService instead, which
+                 is a much bigger addition, ask if you need that too). -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

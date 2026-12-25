@@ -48,4 +48,18 @@ header {
   background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #06131c;
   font-size: 18px; cursor: pointer;
 }
+#micBtn {
+  width: 46px; height: 46px; border-radius: 50%; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--text); font-size: 18px; cursor: pointer;
+  flex-shrink: 0; transition: background 0.15s, box-shadow 0.15s;
+}
+#micBtn.listening {
+  background: linear-gradient(135deg, var(--danger), #ff2f55); color: #fff;
+  box-shadow: 0 0 0 6px rgba(255,93,122,0.18);
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 4px rgba(255,93,122,0.18); }
+  50% { box-shadow: 0 0 0 10px rgba(255,93,122,0.08); }
+}
 #typingIndicator { padding: 0 16px 6px; color: var(--text-dim); font-size: 13px; display: none; }

@@ -8,4 +8,8 @@
         android:id="@+id/action_change_key"
         android:title="@string/menu_change_key"
         app:showAsAction="never" />
+    <item
+        android:id="@+id/action_toggle_voice"
+        android:title="@string/menu_toggle_voice"
+        app:showAsAction="never" />
 </menu>
