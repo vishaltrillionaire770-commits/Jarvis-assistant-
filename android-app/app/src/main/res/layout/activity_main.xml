@@ -70,6 +70,110 @@
             android:textSize="13sp" />
     </LinearLayout>
 
+    <!-- ===== Permissions screen: shown once, step by step, before chat ===== -->
+    <ScrollView
+        android:id="@+id/permissionsScroll"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        android:background="@color/bg">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="28dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_title"
+                android:textColor="@color/accent"
+                android:textSize="22sp"
+                android:textStyle="bold"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_subtitle"
+                android:textColor="@color/text_dim"
+                android:textSize="14sp"
+                android:layout_marginBottom="28dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_step1_title"
+                android:textColor="@color/text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_step1_desc"
+                android:textColor="@color/text_dim"
+                android:textSize="13sp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="10dp" />
+            <Button
+                android:id="@+id/micPermButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_step1_btn"
+                android:backgroundTint="@color/accent"
+                android:textColor="@color/bg" />
+            <TextView
+                android:id="@+id/micPermStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textColor="@color/accent"
+                android:textSize="13sp"
+                android:layout_marginTop="6dp"
+                android:layout_marginBottom="28dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_step2_title"
+                android:textColor="@color/text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_step2_desc"
+                android:textColor="@color/text_dim"
+                android:textSize="13sp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="10dp" />
+            <Button
+                android:id="@+id/a11yPermButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_step2_btn"
+                android:backgroundTint="@color/accent"
+                android:textColor="@color/bg" />
+            <TextView
+                android:id="@+id/a11yPermStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textColor="@color/accent"
+                android:textSize="13sp"
+                android:layout_marginTop="6dp"
+                android:layout_marginBottom="28dp" />
+
+            <Button
+                android:id="@+id/permContinueButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_continue"
+                android:backgroundTint="@color/panel"
+                android:textColor="@color/accent" />
+        </LinearLayout>
+    </ScrollView>
+
     <!-- ===== Main WebView screen (loads app/src/main/assets/index.html) ===== -->
     <WebView
         android:id="@+id/webView"

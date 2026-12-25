@@ -15,6 +15,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -55,13 +56,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accessibilityButton: Button
     private lateinit var webView: WebView
 
+    private lateinit var permissionsScroll: android.widget.ScrollView
+    private lateinit var micPermButton: Button
+    private lateinit var micPermStatus: android.widget.TextView
+    private lateinit var a11yPermButton: Button
+    private lateinit var a11yPermStatus: android.widget.TextView
+    private lateinit var permContinueButton: Button
+
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
+
+    // Continuous "Hey JARVIS" wake-word listening -- a second, separate
+    // SpeechRecognizer from the one-shot `startListening()` used for an
+    // actual command, so the two never collide.
+    private var wakeWordRecognizer: SpeechRecognizer? = null
+    private var wakeWordWanted = false
+    private var wakeWordPaused = false
 
     companion object {
         private const val PREFS_NAME = "jarvis_prefs"
         private const val KEY_API_KEY = "gemini_api_key"
+        private const val KEY_ONBOARDED = "onboarded"
         private const val MIC_PERMISSION_REQUEST_CODE = 42
+        private const val UTTERANCE_ID = "jarvis_utterance"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -76,10 +93,52 @@ class MainActivity : AppCompatActivity() {
         accessibilityButton = findViewById(R.id.accessibilityButton)
         webView = findViewById(R.id.webView)
 
+        permissionsScroll = findViewById(R.id.permissionsScroll)
+        micPermButton = findViewById(R.id.micPermButton)
+        micPermStatus = findViewById(R.id.micPermStatus)
+        a11yPermButton = findViewById(R.id.a11yPermButton)
+        a11yPermStatus = findViewById(R.id.a11yPermStatus)
+        permContinueButton = findViewById(R.id.permContinueButton)
+
+        // Tuned to sound closer to the original JARVIS voice: a touch
+        // deeper and slower than default TTS, not a flat robotic read.
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
+                val preferred = tts?.voices?.firstOrNull {
+                    it.locale.language == "en" && (it.locale.country == "GB" || it.locale.country == "AU")
+                }
+                if (preferred != null) tts?.voice = preferred else tts?.language = Locale.US
+                tts?.setPitch(0.85f)
+                tts?.setSpeechRate(0.92f)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        webView.post { webView.evaluateJavascript("window.onSpeakDone && window.onSpeakDone()", null) }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        webView.post { webView.evaluateJavascript("window.onSpeakDone && window.onSpeakDone()", null) }
+                    }
+                })
             }
+        }
+
+        micPermButton.setOnClickListener {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                micPermStatus.text = getString(R.string.perm_step1_done)
+            } else {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), MIC_PERMISSION_REQUEST_CODE)
+            }
+        }
+        a11yPermButton.setOnClickListener {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        permContinueButton.setOnClickListener {
+            prefs.edit().putBoolean(KEY_ONBOARDED, true).apply()
+            showChatScreen()
         }
 
         val assetLoader = WebViewAssetLoader.Builder()
@@ -105,30 +164,53 @@ class MainActivity : AppCompatActivity() {
         }
 
         val savedKey = prefs.getString(KEY_API_KEY, null)
-        if (savedKey.isNullOrBlank()) {
-            showSetupScreen()
-        } else {
-            showChatScreen()
+        when {
+            savedKey.isNullOrBlank() -> showSetupScreen()
+            !prefs.getBoolean(KEY_ONBOARDED, false) -> showPermissionsScreen()
+            else -> showChatScreen()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (permissionsScroll.visibility == View.VISIBLE) refreshPermissionStatuses()
     }
 
     override fun onDestroy() {
         tts?.stop()
         tts?.shutdown()
         speechRecognizer?.destroy()
+        wakeWordRecognizer?.destroy()
         super.onDestroy()
     }
 
     private fun showSetupScreen() {
         setupLayout.visibility = View.VISIBLE
+        permissionsScroll.visibility = View.GONE
         webView.visibility = View.GONE
+    }
+
+    private fun showPermissionsScreen() {
+        setupLayout.visibility = View.GONE
+        permissionsScroll.visibility = View.VISIBLE
+        webView.visibility = View.GONE
+        refreshPermissionStatuses()
+    }
+
+    private fun refreshPermissionStatuses() {
+        val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        micPermStatus.text = if (micGranted) getString(R.string.perm_step1_done) else ""
+        a11yPermStatus.text = if (JarvisAccessibilityService.instance != null) getString(R.string.perm_step2_done) else ""
     }
 
     private fun showChatScreen() {
         setupLayout.visibility = View.GONE
+        permissionsScroll.visibility = View.GONE
         webView.visibility = View.VISIBLE
         if (webView.url == null) {
             webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+        } else {
+            webView.evaluateJavascript("window.jarvisResumeWakeWord && window.jarvisResumeWakeWord()", null)
         }
     }
 
@@ -139,7 +221,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         prefs.edit().putString(KEY_API_KEY, key).apply()
-        showChatScreen()
+        if (prefs.getBoolean(KEY_ONBOARDED, false)) showChatScreen() else showPermissionsScreen()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -170,6 +252,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 true
             }
+            R.id.action_permissions -> {
+                wakeWordWanted = false
+                wakeWordRecognizer?.cancel()
+                showPermissionsScreen()
+                true
+            }
             else -> super.onOptionsItemSelected(item)
         }
     }
@@ -183,6 +271,9 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == MIC_PERMISSION_REQUEST_CODE) {
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (permissionsScroll.visibility == View.VISIBLE) {
+                micPermStatus.text = if (granted) getString(R.string.perm_step1_done) else ""
+            }
             webView.post {
                 webView.evaluateJavascript(
                     "window.onVoicePermission && window.onVoicePermission(${granted})",
@@ -334,6 +425,36 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setAlarm(hour: Int, minute: Int): String {
+            return try {
+                val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                    putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                result(true, "Opened the clock app to confirm an alarm for %02d:%02d.".format(hour, minute))
+            } catch (e: Exception) {
+                result(false, "Could not set an alarm: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
+        fun setTimer(minutes: Int): String {
+            return try {
+                val intent = Intent(android.provider.AlarmClock.ACTION_SET_TIMER).apply {
+                    putExtra(android.provider.AlarmClock.EXTRA_LENGTH, minutes * 60)
+                    putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                result(true, "Opened the clock app to confirm a $minutes minute timer.")
+            } catch (e: Exception) {
+                result(false, "Could not set a timer: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
         fun vibrate(ms: Int) {
             @Suppress("DEPRECATION")
             val vibrator = getSystemService(VIBRATOR_SERVICE) as? android.os.Vibrator ?: return
@@ -344,12 +465,94 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun speak(text: String) {
-            runOnUiThread { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utterance") }
+            runOnUiThread {
+                val params = Bundle().apply { putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, UTTERANCE_ID) }
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UTTERANCE_ID)
+            }
         }
 
         @JavascriptInterface
         fun stopSpeaking() {
             runOnUiThread { tts?.stop() }
+        }
+
+        // ---- Wake word: continuous "Hey JARVIS" / "JARVIS" listening in
+        // the background, separate from the one-shot startListening() used
+        // once a conversation turn is actually underway. ----
+
+        @JavascriptInterface
+        fun startWakeWordListening() {
+            runOnUiThread {
+                wakeWordWanted = true
+                wakeWordPaused = false
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    callJs("onVoiceError", "Microphone permission is off, so JARVIS can't listen for \"Hey JARVIS\".")
+                    return@runOnUiThread
+                }
+                listenForWakeWordOnce()
+            }
+        }
+
+        @JavascriptInterface
+        fun stopWakeWordListening() {
+            wakeWordWanted = false
+            runOnUiThread { wakeWordRecognizer?.cancel() }
+        }
+
+        @JavascriptInterface
+        fun pauseWakeWordListening() {
+            wakeWordPaused = true
+            runOnUiThread { wakeWordRecognizer?.cancel() }
+        }
+
+        @JavascriptInterface
+        fun resumeWakeWordListening() {
+            wakeWordPaused = false
+            if (wakeWordWanted) runOnUiThread { listenForWakeWordOnce() }
+        }
+
+        private fun listenForWakeWordOnce() {
+            if (!wakeWordWanted || wakeWordPaused) return
+            if (!SpeechRecognizer.isRecognitionAvailable(this@MainActivity)) return
+            if (wakeWordRecognizer == null) {
+                wakeWordRecognizer = SpeechRecognizer.createSpeechRecognizer(this@MainActivity)
+            }
+            wakeWordRecognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle) {
+                    val matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val heard = matches?.firstOrNull()?.lowercase().orEmpty()
+                    if (heard.contains("jarvis")) {
+                        callJs("onWakeWordDetected", heard)
+                    } else {
+                        restartWakeWordSoon()
+                    }
+                }
+                override fun onError(error: Int) { restartWakeWordSoon() }
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            try {
+                wakeWordRecognizer?.startListening(intent)
+            } catch (e: Exception) {
+                restartWakeWordSoon()
+            }
+        }
+
+        private fun restartWakeWordSoon() {
+            if (!wakeWordWanted || wakeWordPaused) return
+            webView.postDelayed({ listenForWakeWordOnce() }, 400)
         }
 
         /** Starts listening once; the result (or an error) comes back
@@ -359,6 +562,10 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun startListening() {
             runOnUiThread {
+                // Never run two recognizers at once -- the wake-word
+                // listener yields the mic while an actual command is heard.
+                wakeWordPaused = true
+                wakeWordRecognizer?.cancel()
                 if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED
                 ) {

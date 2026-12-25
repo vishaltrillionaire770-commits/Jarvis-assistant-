@@ -12,4 +12,8 @@
         android:id="@+id/action_toggle_voice"
         android:title="@string/menu_toggle_voice"
         app:showAsAction="never" />
+    <item
+        android:id="@+id/action_permissions"
+        android:title="@string/menu_permissions"
+        app:showAsAction="never" />
 </menu>

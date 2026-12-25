@@ -8,5 +8,18 @@
     <string name="menu_change_key">Change API key</string>
     <string name="menu_clear_chat">Clear chat</string>
     <string name="menu_toggle_voice">Turn JARVIS voice on/off</string>
+    <string name="menu_permissions">Permissions</string>
     <string name="accessibility_service_description">Lets JARVIS read what\'s on your screen and tap, type or scroll on your behalf, only when you ask it to in the chat. You can turn this off here at any time.</string>
+
+    <string name="perm_title">One-time setup</string>
+    <string name="perm_subtitle">JARVIS needs these two permissions, one at a time, to work the way you want — with its own voice and real control of this phone.</string>
+    <string name="perm_step1_title">1. Microphone</string>
+    <string name="perm_step1_desc">So you can say \"Hey JARVIS\" and talk to it, instead of typing.</string>
+    <string name="perm_step1_btn">Allow microphone</string>
+    <string name="perm_step1_done">✓ Microphone allowed</string>
+    <string name="perm_step2_title">2. Accessibility (phone control)</string>
+    <string name="perm_step2_desc">This is the main permission: it lets JARVIS actually see your screen and tap, type and scroll for you — open and uninstall apps, change settings, control other apps. Without it, JARVIS can only talk.</string>
+    <string name="perm_step2_btn">Open Accessibility settings</string>
+    <string name="perm_step2_done">✓ Accessibility enabled — find JARVIS in the list and turn it on if you haven\'t yet</string>
+    <string name="perm_continue">Continue to JARVIS</string>
 </resources>

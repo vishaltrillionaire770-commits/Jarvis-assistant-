@@ -10,8 +10,19 @@
 <div id="app">
   <header>
     <div class="brand"><span class="dot"></span> J.A.R.V.I.S.</div>
+    <button id="wakeWordToggle" title="Turn always-listening on/off">🎙</button>
   </header>
   <div id="a11yBanner">⚠ Tap to enable phone control (Accessibility) — needed for JARVIS to tap/type/scroll on your screen</div>
+
+  <div id="orbSection">
+    <div id="orbWrap">
+      <div id="orbRingOuter"></div>
+      <div id="orbRingMid"></div>
+      <div id="orb"></div>
+    </div>
+    <div id="statusText">SAY "HEY JARVIS" TO START</div>
+  </div>
+
   <div id="messages"></div>
   <div id="typingIndicator">JARVIS is thinking…</div>
   <div id="composer">

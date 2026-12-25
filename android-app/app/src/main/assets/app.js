@@ -1,26 +1,27 @@
-/* JARVIS, standalone on-device AGENT -- with its own voice.
+/* JARVIS -- a real, on-device agent, not a chatbot.
  *
- * Layers:
- *  1. Instant, deterministic shortcuts (open app, battery/storage/RAM,
- *     vibrate) via the `Native` bridge -- no network, no Gemini call.
- *  2. A real tool-using agent loop: Gemini decides, turn by turn, which
- *     on-device action to take next -- including reading the actual
- *     screen and tapping/typing/scrolling via Android's Accessibility
- *     API -- executes it through `Native`, observes the result, and
- *     decides the next step, up to MAX_AGENT_STEPS, before giving a
- *     final answer.
- *  3. Real voice: JARVIS speaks its final replies out loud
- *     (TextToSpeech, native Android -- not the browser Web Speech API,
- *     which doesn't work inside a WebView) and the mic button listens
- *     for a spoken command (SpeechRecognizer, also native).
+ * Matches the original JARVIS concept this app is based on:
+ *  - Always listening for the wake word ("Hey JARVIS" / "JARVIS"), then a
+ *    full back-and-forth conversation mode until you say "bye"/"that's all".
+ *  - Its own voice: speaks every reply out loud (native Android
+ *    TextToSpeech, tuned closer to a calm, deep JARVIS-style voice) and
+ *    listens for speech (native SpeechRecognizer) -- not the browser's
+ *    Web Speech API, which doesn't work inside a WebView.
+ *  - A glowing, color-cycling "arc reactor" status orb.
+ *  - Instant built-in commands (weather, time, open app, set a timer/alarm,
+ *    battery/storage/RAM, vibrate) that don't need to round-trip to Gemini.
+ *  - For anything else -- including real phone control (reading the
+ *    screen, tapping/typing/scrolling, managing apps, settings panels) --
+ *    a full Gemini tool-using agent loop, talking in character as JARVIS.
  *
  * Every network call to Gemini has a hard timeout (see withTimeout below)
  * so a slow/stalled connection shows a clear error instead of leaving
  * "JARVIS is thinking..." stuck forever.
  */
 
-const STORAGE_KEY = "jarvis_history_v2";
+const STORAGE_KEY = "jarvis_history_v3";
 const SPEAK_PREF_KEY = "jarvis_speak_enabled";
+const WAKE_PREF_KEY = "jarvis_wakeword_enabled";
 const GEMINI_MODEL = "gemini-3.8-flash"; // gemini-2.0-flash was retired; this is what the live API now reports as current.
 const MAX_AGENT_STEPS = 8;
 const GEMINI_TIMEOUT_MS = 25000;
@@ -31,11 +32,14 @@ const $send = document.getElementById("sendBtn");
 const $mic = document.getElementById("micBtn");
 const $typing = document.getElementById("typingIndicator");
 const $a11yBanner = document.getElementById("a11yBanner");
+const $orbWrap = document.getElementById("orbWrap");
+const $statusText = document.getElementById("statusText");
+const $wakeToggle = document.getElementById("wakeWordToggle");
 
 let history = loadHistory();
 let speakEnabled = localStorage.getItem(SPEAK_PREF_KEY) !== "off";
-renderAll();
-refreshAccessibilityBanner();
+let wakeWordEnabled = localStorage.getItem(WAKE_PREF_KEY) !== "off";
+let conversationMode = false;
 
 function loadHistory() {
   try {
@@ -55,7 +59,7 @@ function renderAll() {
   $messages.innerHTML = "";
   if (history.length === 0) {
     addBubble(
-      "Hi, I'm JARVIS. I can chat, or actually control this phone: open/uninstall apps, tap/type/scroll on screen, check battery/storage/RAM, open settings panels. Tap the mic to talk to me. Try \"open settings and show the wifi panel\".",
+      'Hi, I\'m JARVIS. Say "Hey JARVIS" any time and I\'ll listen, or type below. I can chat, and I can actually control this phone: open/uninstall apps, tap/type/scroll on screen, set a timer or alarm, check battery/storage/RAM, open settings panels.',
       "jarvis system"
     );
   }
@@ -94,9 +98,62 @@ window.jarvisToggleSpeak = function () {
   localStorage.setItem(SPEAK_PREF_KEY, speakEnabled ? "on" : "off");
   return speakEnabled;
 };
+window.jarvisResumeWakeWord = function () {
+  if (wakeWordEnabled && !conversationMode) {
+    try { Native.startWakeWordListening(); } catch (e) { /* ignore */ }
+    setOrbState("idle");
+  }
+};
 
 /* ---------------------------------------------------------------------
- * Voice: speaking out loud + mic input.
+ * Arc-reactor orb: visual state + the Iron-Man-style color cycle that
+ * keeps running underneath, same as the original always-on animation.
+ * ------------------------------------------------------------------- */
+const ORB_COLORS = ["#ff4d4d", "#2b7fff", "#00b8d4", "#e91e63", "#ffa000"];
+let orbColorIndex = 0;
+function startOrbColorCycle() {
+  document.documentElement.style.setProperty("--orb-color", ORB_COLORS[0]);
+  setInterval(() => {
+    orbColorIndex = (orbColorIndex + 1) % ORB_COLORS.length;
+    document.documentElement.style.setProperty("--orb-color", ORB_COLORS[orbColorIndex]);
+  }, 3000);
+}
+
+const ORB_STATUS = {
+  idle: { text: 'SAY "HEY JARVIS" TO START', color: "#35e7ff", active: false },
+  off: { text: "ALWAYS-LISTENING IS OFF", color: "#8ea3bb", active: false },
+  wake: { text: "LISTENING FOR COMMAND…", color: "#35d07f", active: true },
+  conversation: { text: "ACTIVE CONVERSATION MODE", color: "#2b7fff", active: true },
+  thinking: { text: "JARVIS IS THINKING…", color: "#ffa000", active: true },
+  speaking: { text: "JARVIS IS RESPONDING…", color: "#ffa000", active: true },
+};
+function setOrbState(key) {
+  const s = ORB_STATUS[key] || ORB_STATUS.idle;
+  $statusText.textContent = s.text;
+  document.documentElement.style.setProperty("--orb-status-color", s.color);
+  $orbWrap.classList.toggle("active", !!s.active);
+}
+
+function updateWakeToggleUi() {
+  $wakeToggle.classList.toggle("off", !wakeWordEnabled);
+}
+$wakeToggle.addEventListener("click", () => {
+  wakeWordEnabled = !wakeWordEnabled;
+  localStorage.setItem(WAKE_PREF_KEY, wakeWordEnabled ? "on" : "off");
+  updateWakeToggleUi();
+  if (wakeWordEnabled) {
+    try { Native.startWakeWordListening(); } catch (e) { /* ignore */ }
+    setOrbState("idle");
+    speak("Always listening enabled. Say Hey JARVIS any time.");
+  } else {
+    try { Native.stopWakeWordListening(); } catch (e) { /* ignore */ }
+    setOrbState("off");
+    speak("Always listening disabled.");
+  }
+});
+
+/* ---------------------------------------------------------------------
+ * Voice: speaking out loud, mic input, wake word + conversation mode.
  * ------------------------------------------------------------------- */
 function speak(text) {
   if (!speakEnabled) return;
@@ -107,27 +164,80 @@ function speak(text) {
   }
 }
 
+window.onWakeWordDetected = function () {
+  if (conversationMode) return;
+  conversationMode = true;
+  setOrbState("conversation");
+  addBubble('🎙 Wake word heard -- entering conversation mode.', "jarvis system");
+  speak("Yes? I'm listening.");
+};
+
+window.onSpeakDone = function () {
+  if (conversationMode) {
+    setOrbState("wake");
+    try {
+      Native.startListening();
+    } catch (e) {
+      /* ignore -- onVoiceError will report anything real */
+    }
+  } else if (wakeWordEnabled) {
+    try { Native.resumeWakeWordListening(); } catch (e) { /* ignore */ }
+    setOrbState("idle");
+  } else {
+    setOrbState("off");
+  }
+};
+
 window.onVoiceResult = function (text) {
   $mic.classList.remove("listening");
   if (!text) return;
+
+  if (conversationMode) {
+    const lower = text.toLowerCase();
+    if (/\b(bye|goodbye|that'?s all|end conversation|exit conversation|stop listening)\b/.test(lower)) {
+      conversationMode = false;
+      setOrbState("speaking");
+      speak("Ending conversation. Just say Hey JARVIS when you need me again.");
+      return;
+    }
+    addBubble(text, "user");
+    history.push({ role: "user", text });
+    saveHistory();
+    handleQuery(text);
+    return;
+  }
+
   $input.value = text;
   send();
 };
+
 window.onVoiceError = function (message) {
   $mic.classList.remove("listening");
   addBubble(`🎤 ${message}`, "jarvis system");
+  if (conversationMode) {
+    conversationMode = false;
+  }
+  if (wakeWordEnabled) {
+    try { Native.resumeWakeWordListening(); } catch (e) { /* ignore */ }
+    setOrbState("idle");
+  } else {
+    setOrbState("off");
+  }
 };
+
 window.onVoicePermission = function (granted) {
   if (granted) {
-    Native.startListening();
+    try { Native.startListening(); } catch (e) { /* ignore */ }
   } else {
     addBubble("🎤 Microphone permission was denied, so voice input won't work. You can still type.", "jarvis system");
+    conversationMode = false;
   }
 };
 
 $mic.addEventListener("click", () => {
   try {
     $mic.classList.add("listening");
+    setOrbState("wake");
     Native.startListening();
   } catch (e) {
     $mic.classList.remove("listening");
@@ -136,7 +246,9 @@ $mic.addEventListener("click", () => {
 });
 
 /* ---------------------------------------------------------------------
- * Fast path: instant on-device shortcuts, no Gemini call.
+ * Fast path: instant on-device shortcuts, no Gemini call. Mirrors the
+ * original JARVIS's quick commands (weather, time, open app, timer,
+ * alarm) plus the device-status ones already built for this app.
  * ------------------------------------------------------------------- */
 const HINGLISH_HINTS = { kholo: "open", khol: "open", "khol do": "open", hilao: "vibrate" };
 
@@ -151,6 +263,15 @@ function tryFastPath(raw) {
     Native.vibrate(400);
     return "Done — vibrated.";
   }
+  if (/\bweather\b/.test(lower)) {
+    JSON.parse(Native.openUrl("https://www.google.com/search?q=weather+today"));
+    return "Opening the weather for you, sir.";
+  }
+  if (/\b(what('s| is) the time|current time|\btime\b)\b/.test(lower) && !/(timer|alarm)/.test(lower)) {
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return `The current time is ${timeStr}.`;
+  }
   if (/(battery|charge level|charging)/.test(lower) && !/(app|open)/.test(lower)) {
     const data = JSON.parse(JSON.parse(Native.batteryInfo()).message);
     return `Battery: ${data.percent}%${data.charging ? " (charging)" : ""}`;
@@ -162,6 +283,20 @@ function tryFastPath(raw) {
   if (/\bram\b|memory status/.test(lower)) {
     const data = JSON.parse(JSON.parse(Native.ramInfo()).message);
     return `RAM: ${data.available_gb} GB free of ${data.total_gb} GB${data.low_memory ? " (running low!)" : ""}.`;
+  }
+  let timerMatch = lower.match(/set\s+(?:a\s+)?timer\s+(?:for\s+)?(\d+)\s*(?:minute|min|m)\b/);
+  if (timerMatch) {
+    const minutes = parseInt(timerMatch[1], 10);
+    return JSON.parse(Native.setTimer(minutes)).message + ` Timer set for ${minutes} minute(s), sir.`;
+  }
+  let alarmMatch = lower.match(/set\s+(?:an\s+)?alarm\s+(?:for\s+)?(\d{1,2}):(\d{2})\s*(am|pm)?/);
+  if (alarmMatch) {
+    let hour = parseInt(alarmMatch[1], 10);
+    const minute = parseInt(alarmMatch[2], 10);
+    const meridiem = alarmMatch[3];
+    if (meridiem === "pm" && hour !== 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+    return JSON.parse(Native.setAlarm(hour, minute)).message;
   }
   // Simple single-step "open <app>" / "<app> open" (Hindi SOV order) only
   // -- anything with more than one step falls through to the agent loop.
@@ -201,6 +336,8 @@ const TOOLS = [
       { name: "list_apps", description: "List the names of installed, launchable apps on this phone.", parameters: { type: "object", properties: {} } },
       { name: "open_url", description: "Open a URL/website in the browser.", parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
       { name: "open_settings_panel", description: "Open a real quick-settings panel (wifi, internet, nfc, volume) so the user can flip it -- Android doesn't allow apps to silently toggle wifi/bluetooth.", parameters: { type: "object", properties: { panel: { type: "string" } }, required: ["panel"] } },
+      { name: "set_alarm", description: "Open the clock app to set an alarm at the given 24-hour time, for the user to confirm.", parameters: { type: "object", properties: { hour: { type: "integer" }, minute: { type: "integer" } }, required: ["hour", "minute"] } },
+      { name: "set_timer", description: "Open the clock app to start a countdown timer for the given number of minutes.", parameters: { type: "object", properties: { minutes: { type: "integer" } }, required: ["minutes"] } },
       { name: "battery_status", description: "Get battery percentage and charging state.", parameters: { type: "object", properties: {} } },
       { name: "storage_status", description: "Get free/total device storage.", parameters: { type: "object", properties: {} } },
       { name: "ram_status", description: "Get free/total device RAM.", parameters: { type: "object", properties: {} } },
@@ -234,6 +371,8 @@ function runTool(name, args) {
     case "list_apps": return unwrap(Native.listInstalledApps());
     case "open_url": return unwrap(Native.openUrl(String(args.url || "")));
     case "open_settings_panel": return unwrap(Native.openSettingsPanel(String(args.panel || "")));
+    case "set_alarm": return unwrap(Native.setAlarm(Math.round(args.hour || 0), Math.round(args.minute || 0)));
+    case "set_timer": return unwrap(Native.setTimer(Math.round(args.minutes || 0)));
     case "battery_status": return unwrap(Native.batteryInfo());
     case "storage_status": return unwrap(Native.storageInfo());
     case "ram_status": return unwrap(Native.ramInfo());
@@ -245,12 +384,15 @@ function runTool(name, args) {
 
 const SYSTEM_INSTRUCTION =
   "You are JARVIS, an agent that can actually operate the user's Android phone, " +
-  "not just talk about it. You understand English, Hindi and Hinglish. " +
+  "not just talk about it. Talk like JARVIS from Iron Man: calm, a little formal, " +
+  "address the user as \"sir\" (or their name if they've given it) unless they ask you not to. " +
+  "You understand English, Hindi and Hinglish. " +
   "For anything that needs looking at or acting on the current screen, call " +
   "get_screen first, then tap_text/tap_at/type_text/swipe_screen/press_back/press_home " +
   "as needed, calling get_screen again after each action since the screen changes. " +
   "Use open_app/uninstall_app/list_apps for app management, open_settings_panel for " +
-  "wifi/bluetooth/volume (the user flips the actual switch, you can't do that silently). " +
+  "wifi/bluetooth/volume (the user flips the actual switch, you can't do that silently), " +
+  "and set_alarm/set_timer for alarms and timers. " +
   "If a tool reports that accessibility control isn't turned on, tell the user plainly " +
   "to enable it (tap the banner at the top of the chat, or Settings > Accessibility > " +
   "JARVIS) rather than pretending the action happened. Narrate briefly what you're doing, " +
@@ -332,16 +474,10 @@ async function runAgent(userText, onStep) {
 }
 
 /* ---------------------------------------------------------------------
- * Send flow
+ * Shared query handling, used by both typed input and voice (manual mic
+ * tap or wake-word conversation mode).
  * ------------------------------------------------------------------- */
-async function send() {
-  const text = $input.value.trim();
-  if (!text) return;
-  $input.value = "";
-  addBubble(text, "user");
-  history.push({ role: "user", text });
-  saveHistory();
-
+async function handleQuery(text) {
   let reply;
   try {
     const fast = tryFastPath(text);
@@ -349,6 +485,7 @@ async function send() {
       reply = fast;
     } else {
       $typing.style.display = "block";
+      setOrbState("thinking");
       reply = await runAgent(text, (line) => addBubble(line, "jarvis system"));
     }
   } catch (e) {
@@ -359,12 +496,40 @@ async function send() {
   }
 
   addBubble(reply, "jarvis");
-  speak(reply);
   history.push({ role: "model", text: reply });
   saveHistory();
+  setOrbState("speaking");
+  speak(reply);
+  // If speakEnabled is off, Native.speak() never runs, so onSpeakDone would
+  // never fire to resume listening -- do it here instead in that case.
+  if (!speakEnabled) {
+    window.onSpeakDone();
+  }
+}
+
+async function send() {
+  const text = $input.value.trim();
+  if (!text) return;
+  $input.value = "";
+  addBubble(text, "user");
+  history.push({ role: "user", text });
+  saveHistory();
+  await handleQuery(text);
 }
 
 $send.addEventListener("click", send);
 $input.addEventListener("keydown", (e) => {
   if (e.key === "Enter") send();
 });
+
+/* ---------------------------------------------------------------------
+ * Kick off, now that every function/const above is defined.
+ * ------------------------------------------------------------------- */
+renderAll();
+refreshAccessibilityBanner();
+updateWakeToggleUi();
+startOrbColorCycle();
+setOrbState("idle");
+if (wakeWordEnabled) {
+  try { Native.startWakeWordListening(); } catch (e) { /* bridge not ready yet on first paint */ }
+}
